@@ -109,9 +109,121 @@ int main() {
 	}
 
 	if (destination_exists) {
-		std::cerr << "выходной файл уже существует. Укажи новое имя."<< std::endl;
-		return 1;
+		std::string state_path = file_end_path + ".resume";
+		std::ifstream state_file(state_path);//поиск файла сост
+
+		if (!state_file.is_open()) {
+			std::cerr << "образ сущ, но файл состояния не найден" << std::endl;
+			return 1;
+			
+
+			
+		}
+
+		std::string saved_source_path;
+		std::uintmax_t saved_source_size = 0;
+		std::uintmax_t saved_bytes_done = 0;
+		std::uintmax_t saved_data_offset = 0;//перем для сохр параметров
+
+		if (!(state_file >> std::quoted(saved_source_path)>>saved_source_size>>saved_bytes_done>>saved_data_offset)) {
+			std::cerr << "не удалось прочиттать файл состояния" << std::endl;
+			return 1;
+
+
+		}
+		std::error_code path_error;
+		bool same_source = std::filesystem::equivalent(saved_source_path, file_start_path, path_error);//проверка , что указон тот же файл
+		
+		if (path_error or !same_source) {
+			std::cerr << "исх. файл не совпадает с сохр. файлом" << std::endl;
+			return 1;
+		}
+
+		if (saved_source_size != source_size or saved_bytes_done == 0 or saved_bytes_done % 65536 != 0 or saved_bytes_done >= source_size) {
+			std::cerr << "неверные данные размера или поз. в файле" << std::endl;
+			return 1;
+		}
+
+		std::uintmax_t expenced_data_offset = (3 + refcount_block_count + l2_count) * 65536;// для сравннения сохр. нач. данных и данными для тек. расчета
+
+		if (saved_data_offset != expenced_data_offset) {
+			std::cerr << "положение данных в файле не совпадает" << std::endl;
+			return 1;
+		}
+
+		std::error_code image_error;
+		std::uintmax_t image_size = std::filesystem::file_size(file_end_path, image_error);//для проверки длины част обр, что она ожидаемая
+
+		if (image_error or image_size != saved_data_offset + saved_bytes_done) {
+			std::cerr << "размер част. обр. не совпадает" << std::endl;
+			return 1;
+		}
+		std::ifstream partial_image(file_end_path, std::ios::binary);// открываем частичный образ для чтения
+
+		if (!partial_image.is_open()) {
+			std::cerr << "ошибка открития частичного образа" << std::endl;
+			return 1;	
+		
+		}
+
+		partial_image.seekg(static_cast<std::streamoff>(saved_data_offset), std::ios::beg);//смещение
+
+		if (!partial_image) {
+			std::cerr << "не удалось сместиться до данных образа" << std::endl;
+			return 1;
+		}
+
+		file_start.clear();
+		file_start.seekg(0, std::ios::beg);
+
+		if (!file_start) {
+			std::cerr << "не удалось перейти к началу файла" << std::endl;
+			return 1;
+		}
+
+		std::vector<char> source_buffer(65536);//буфер для исходника
+		std::vector<char> image_buffer(65536);//буфер для данных образа
+
+		std::uintmax_t bytes_left_to_check = saved_bytes_done;//сколько зап. байтов осталось сравнить
+
+		while (bytes_left_to_check > 0) {
+			std::uintmax_t bytes_to_check = std::min<std::uintmax_t>(bytes_left_to_check, 65536);//сравниваем не больше 64 кб
+
+			std::streamsize count = static_cast<std::streamsize>(bytes_to_check);
+
+			file_start.read(source_buffer.data(), count);
+			partial_image.read(image_buffer.data(), count);
+
+			if (file_start.bad() or partial_image.bad() or file_start.gcount() != count or partial_image.gcount() != count) {
+				std::cerr << "ошибка чтения при сравнении данных" << std::endl;
+				return 1;
+			}
+
+			if (!std::equal(source_buffer.begin(), source_buffer.begin() + count, image_buffer.begin())) {
+				std::cerr << " данные исходника и образа не совпадют" << std::endl;
+				return 1;
+			}
+			bytes_left_to_check -= bytes_to_check;
+		}
+		
+
+		file_start.clear();
+		file_start.seekg(0, std::ios::beg);
+
+		if (!file_start) {
+			std::cerr << "не удалось вернуться к началу исходника" << std::endl;
+			return 1;
+		}
+
+
+		std::cout << "файл состаяния прочитан" << std::endl;
+		std::cout << "прочитанно байтов: " << saved_bytes_done << std::endl;
+
+		return 0;
+
 	}
+
+
 
 	std::ofstream output_file(file_end_path, std::ios::binary);
 
@@ -211,7 +323,6 @@ int main() {
 
 
 
-
 	std::uintmax_t total_used_cluster = 3 + refcount_block_count + l2_count + data_clusters_to_write;// всего используется кластеров
 
 	for (std::uintmax_t block_index = 0; block_index < refcount_block_count;block_index++) {// запись каждого блока счетчиков
@@ -251,6 +362,8 @@ int main() {
 		}
 	}
 
+	std::cout << "для остановки нажмите S или Ы" << std::endl;
+
 
 	for (std::uintmax_t i = 0; i < data_clusters_to_write; i++) {
 		std::fill(data_cluster.begin(), data_cluster.end(), 0);//очистка буфера
@@ -282,10 +395,56 @@ int main() {
 			}
 
 			std::cout << "\rОбработано: "<< static_cast<int>(percent_done)<< "%" << std::flush;
+
+		}
+		if (_kbhit()) {
+			int key = _getch();
+			if ((key == 'S' or key == 's' or key == 'Ы' or key == 'ы') and bytes_done < source_size) {
+				output_file.close();
+				if (!output_file) {
+					std::cout << "ошибка зыкрытия" << std::endl;
+					return 1;
+
+				}
+				std::string state_path = file_end_path + ".resume";//путь файла для прод
+
+				std::error_code state_error;
+				bool state_exists = std::filesystem::exists(state_path, state_error);
+
+				if (state_error or state_exists) {
+					std::cerr << "нельзя сосздать файл состояние" << std::endl;
+					return 1;
+				}
+
+				std::ofstream state_file(state_path);
+
+				if (!state_file.is_open()) {
+					std::cout << "не удалось открыть файл состояния" << std::endl;
+					return 1;
+				}
+
+				state_file << std::quoted(file_start_path) << "\n";
+				state_file << source_size << "\n";
+				state_file << bytes_done << "\n";
+				state_file << data_offset << "\n";
+
+				state_file.close();
+				if (!state_file) {
+					std::cerr << "не удалось закрыть файл состояния" << std::endl;
+					return 1;
+				}
+
+
+				std::cout << "остановка процесса" << std::endl;
+
+				return 0;
+
+			}
 		}
 	}
 	std::cout << std::endl;
 
+	
 
 	output_file.close();
 	if(!output_file) {
