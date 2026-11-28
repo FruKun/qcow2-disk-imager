@@ -29,7 +29,24 @@ int main()
 		return pause_requested();
 	};
 
-	int result = create_qcow2_image(file_start_path, file_end_path, show_progress, check_pause, error_message);
+	std::cout << "Выбери режим(1-без сжатия, 2-с сжатием):";
+	std::string mode;
+	std::getline(std::cin, mode);
+	int result;
+
+	if (mode == "1")
+	{
+		result = create_qcow2_image(file_start_path, file_end_path, show_progress, check_pause, error_message);
+	}
+	else if (mode == "2")
+	{
+		result = create_compressed_qcow2(file_start_path, file_end_path, show_progress, check_pause, error_message);
+	}
+	else
+	{
+		std::cerr << "Неправильно выбран режим, даны режимы 1 или 2 " << std::endl;
+		return IMAGE_ERROR;
+	}
 
 	if (result == IMAGE_COMPLETED)
 	{
@@ -39,7 +56,7 @@ int main()
 
 	if (result == IMAGE_PAUSED)
 	{
-		std::cout << "запись остановлена, для продолжения записи нажмите S" << std::endl;
+		std::cout << "Запись остановлена. Для продолжения нужно снова запустить программу с теми же путями" << std::endl;
 		return 0;
 	}
 
