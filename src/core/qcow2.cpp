@@ -140,9 +140,8 @@ static bool plan_cluster_placement(std::uint64_t &next_offset, std::uint64_t com
 static bool add_placement_refcounts(std::vector<std::uint16_t> &refcounts, const cluster_placement &placement, std::string &error)
 {
 	constexpr std::uint64_t cluster_size = 65536;
-	constexpr std::uint64_t max_refcounts = 32768;
 
-	if (refcounts.empty() or refcounts.size() > max_refcounts)
+	if (refcounts.empty() or refcounts.size() % 32768 != 0)
 	{
 		error = "неверный размер массива счетчиков";
 		return false;
@@ -251,9 +250,9 @@ int create_qcow2_image(const std::string &file_start_path, const std::string &fi
 		return IMAGE_ERROR;
 	}
 
-	if (source_size > 1024ULL * 1024 * 1024)
+	if (source_size > 1024ULL * 1024 * 1024 * 1024)
 	{
-		error_message = "пока поддерживаются файлы размером до 1гб";
+		error_message = "пока поддерживаются файлы размером до 1тб";
 		return IMAGE_ERROR;
 	}
 	std::uintmax_t cluster_count = source_size / 65536;
@@ -792,7 +791,7 @@ int create_qcow2_image(const std::string &file_start_path, const std::string &fi
 
 static bool write_refcounts_block(std::ostream &output, const std::vector<std::uint16_t> &refcounts)
 {
-	if (refcounts.size() != 32768)
+	if (refcounts.empty() or refcounts.size() % 32768 != 0)
 	{
 		return false;
 	}
@@ -828,7 +827,7 @@ static bool save_compressed_checkpoint(std::ofstream &output, const std::string 
 	std::error_code state_error;
 	bool state_exists = std::filesystem::exists(state_path, state_error); // проверка сущ файла
 
-	if (state_error or state_exists)
+	if (state_error)
 	{
 		error_message = "не удалось создать файл состояния";
 		return false;
@@ -855,8 +854,8 @@ static bool save_compressed_checkpoint(std::ofstream &output, const std::string 
 		return false;
 	}
 
-	state_file << "QCOW2_COMPRESSED_V1\n"; // меткса сджатого файла
-	state_file << std::quoted(file_start_path) << "\n";
+	state_file << "QCOW2_COMPRESSED_V2\n"; // меткса сджатого файла
+	state_file << std::quoted(file_start_path) << "\n";	
 	state_file << source_size << "\n";
 	state_file << bytes_done << "\n";
 	state_file << next_offset << "\n";
@@ -870,14 +869,14 @@ static bool save_compressed_checkpoint(std::ofstream &output, const std::string 
 	return true;
 }
 
-struct compressed_checkoint
+struct compressed_checkpoint
 {
 	std::uintmax_t bytes_done = 0; // сколько исх байтов оьбрат\ботано
 
 	std::uintmax_t next_offset = 0; // поз след блока в образе
 };
 
-static bool load_compressed_checkpoint(const std::string &image_path, const std::string &source_path, std::uintmax_t source_size, std::uint64_t metadata_end, compressed_checkoint &checkpoint, std::string &error_message)
+static bool load_compressed_checkpoint(const std::string &image_path, const std::string &source_path, std::uintmax_t source_size, std::uint64_t metadata_end, compressed_checkpoint &checkpoint, std::string &error_message)
 {
 	std::string state_path = image_path + ".compressed.resume";
 	std::ifstream state_file(state_path);
@@ -898,7 +897,7 @@ static bool load_compressed_checkpoint(const std::string &image_path, const std:
 		return false;
 	}
 
-	if (marker != "QCOW2_COMPRESSED_V1")
+	if (marker != "QCOW2_COMPRESSED_V2")
 	{
 		error_message = "неизвестный формат состояния файла";
 		return false;
@@ -939,7 +938,7 @@ static bool load_compressed_checkpoint(const std::string &image_path, const std:
 static bool read_compressed_refcounts(std::ifstream &image, std::vector<std::uint16_t> &refcounts, std::string &error_message)
 {
 	constexpr std::size_t cluster_size = 65536;
-	std::vector<unsigned char> buffer(cluster_size);
+	std::vector<unsigned char> buffer(refcounts.size()*2);
 	image.seekg(static_cast<std::streamoff>(3ULL * cluster_size), std::ios::beg);
 
 	if (!image)
@@ -956,7 +955,6 @@ static bool read_compressed_refcounts(std::ifstream &image, std::vector<std::uin
 		return false;
 	}
 
-	refcounts.resize(cluster_size / 2); // каждый счетчик занимает 2 бита
 
 	for (std::size_t i = 0; i < refcounts.size(); i++)
 	{
@@ -964,6 +962,52 @@ static bool read_compressed_refcounts(std::ifstream &image, std::vector<std::uin
 	}
 	return true;
 }
+
+static bool reopen_compressed_image(std::ofstream& output, const std::string& image_path, std::uint64_t next_offset, std::string& error_message) {//открытие образа для продолжения записи
+
+
+	output.open(image_path, std::ios::binary | std::ios::in | std::ios::out);
+
+	if (!output.is_open()) {
+		error_message = "не удалось открыть незаконченный образ";
+		return false;
+	}
+
+	output.seekp(static_cast<std::streamoff>(next_offset), std::ios::beg);
+
+	if (!output) {
+		error_message = "не удалось перейти к месту продолжения записи";
+		return false;
+	}
+
+	return true;
+}
+
+static bool prepare_compressed_resume(std::ifstream& input, const std::string& image_path, const std::string& source_path, std::uintmax_t source_size, std::uint64_t metadata_end, compressed_checkpoint& checkpoint, std::vector<std::uint16_t>& refcounts, std::string& error_message) {//подготовка данных для продолжения сжатия
+	if (!load_compressed_checkpoint(image_path, source_path, source_size, metadata_end, checkpoint, error_message)) {
+		return false;
+	}
+
+	std::ifstream image(image_path, std::ios::binary);
+
+	if (!image.is_open()) {
+		error_message = "не удалось открыть образ для чтения счетчиков";
+		return false;
+	}
+
+	if (!read_compressed_refcounts(image, refcounts, error_message)) {
+		return false;
+	}
+
+	input.seekg(static_cast<std::streamoff>(checkpoint.bytes_done), std::ios::beg);
+
+	if (!input) {
+		error_message = "не удалось перейти к месту продолжения чтения";
+		return false;
+	}
+	return true;
+}
+
 
 int create_compressed_qcow2(const std::string &file_start_path, const std::string &file_end_path, const std::function<void(int)> &progress, const std::function<bool()> &pause, std::string &error_message)
 {
@@ -986,9 +1030,9 @@ int create_compressed_qcow2(const std::string &file_start_path, const std::strin
 		return IMAGE_ERROR;
 	}
 
-	if (source_size > 1024ULL * 1024 * 1024)
+	if (source_size > 1024ULL * 1024 * 1024 * 1024)
 	{
-		error_message = "файл >1гб";
+		error_message = "файл >1тб";
 		return IMAGE_ERROR;
 	}
 
@@ -1010,93 +1054,129 @@ int create_compressed_qcow2(const std::string &file_start_path, const std::strin
 		return IMAGE_ERROR;
 	}
 
-	if (destination_exists)
-	{
-		error_message = "образ уже существует, укажите другое ися";
-		return IMAGE_ERROR;
+
+	constexpr std::uint64_t cluster_size = 65536;	
+	std::uint64_t refcounts_block_count = 1;
+	while (3 + l2_count + data_cluster + refcounts_block_count > refcounts_block_count * 32768ULL) {
+		refcounts_block_count++;
 	}
 
-	constexpr std::uint64_t cluster_size = 65536;
-	std::uint64_t metadata_cluster = 4 + l2_count;				 // 4 служ кластера + л2 таблицы
-	std::uint64_t l2_offset = 4 * cluster_size;					 // ардес начала табл л2
-	std::uint64_t next_offset = metadata_cluster * cluster_size; // 1 свободна поз после служ данных
-	std::ofstream output(file_end_path, std::ios::binary);
-
-	if (!output.is_open())
-	{
-		error_message = "не удалось создать образ";
-		return IMAGE_ERROR;
-	}
-
-	const unsigned char magic[] = {0x51, 0x46, 0x49, 0xFB};
-
-	output.write(reinterpret_cast<const char *>(magic), sizeof(magic));
-
-	write_uint32_be(output, 3);	 // верс формата
-	write_uint64_be(output, 0);	 // backing file нету
-	write_uint32_be(output, 0);	 // длина имени
-	write_uint32_be(output, 16); // размер клстера
-
-	std::uint64_t virtual_size = ((source_size + 511) / 512) * 512;
-
-	if (virtual_size == 0)
-	{
-		virtual_size = 512;
-	}
-
-	write_uint64_be(output, virtual_size);
-	write_uint32_be(output, 0);									   // шифр не исп
-	write_uint32_be(output, static_cast<std::uint32_t>(l2_count)); // в l1 будет пол 1 записи га каждую l2
-	write_uint64_be(output, cluster_size);						   // адрес l1табл
-	write_uint64_be(output, 2 * cluster_size);					   // адрес refcount тьабл
-	write_uint32_be(output, 1);									   // refcounts зангимает 1 клстеро
-	write_uint32_be(output, 0);									   // снимков нет кол-во = 0
-	write_uint64_be(output, 0);									   // снимков нет адрес = 0
-	write_uint64_be(output, 0);									   // incompatible features
-	write_uint64_be(output, 0);									   // compatible features
-	write_uint64_be(output, 0);									   // autoclear features
-	write_uint32_be(output, 4);									   // 16 бит счетчик refcount
-	write_uint32_be(output, 104);								   // разрещ заголовка
-
+	std::uint64_t metadata_cluster = 3 + refcounts_block_count + l2_count;
+	std::uint64_t l2_offset = (3 + refcounts_block_count) * cluster_size;//начало l2 табл после всех блоков счетчиков
+	std::uint64_t next_offset = metadata_cluster * cluster_size;//1 своб поз после служебных данных
 	std::vector<char> zeros(cluster_size, 0);
+	std::vector<uint16_t> refcounts(refcounts_block_count * 32768, 0);
+	std::uintmax_t resume_bytes_done = 0;
+	std::ofstream output;
+	std::string state_path = file_end_path + ".compressed.resume";
+	std::error_code state_error;
+	bool state_exists = std::filesystem::exists(state_path, state_error);
 
-	output.write(zeros.data(), cluster_size - 104);
-
-	for (std::uint64_t i = 0; i < l2_count; i++)
-	{
-		std::uint64_t current_l2_offset = l2_offset + i * cluster_size;
-		std::uint64_t l1_entry = (std::uint64_t{1} << 63) | current_l2_offset;
-		write_uint64_be(output, l1_entry);
-	}
-	output.write(zeros.data(), static_cast<std::streamsize>(cluster_size - l2_count * 8));
-
-	write_uint64_be(output, 3 * cluster_size);
-	output.write(zeros.data(), cluster_size - 8); // 1 запись 8 байт, отсальные 0
-	output.write(zeros.data(), cluster_size);	  // пустой блок счетчик
-
-	for (std::uint64_t i = 0; i < l2_count; i++)
-	{
-		output.write(zeros.data(), cluster_size);
-	}
-
-	if (!output)
-	{
-		error_message = "не удалось записать служебные данные";
+	if (state_error or state_exists != destination_exists) {
+		error_message = "образ и файл состояния не совпадают";
 		return IMAGE_ERROR;
 	}
 
-	std::vector<std::uint16_t> refcounts(32768, 0); // 32768счетчитков по 2 байта
+	if (!destination_exists) {
+		output.open(file_end_path, std::ios::binary);
 
-	for (std::uint64_t i = 0; i < metadata_cluster; i++)
-	{
-		refcounts[i] = 1;
+		if (!output.is_open())
+		{
+			error_message = "не удалось создать образ";
+			return IMAGE_ERROR;
+		}
+
+		const unsigned char magic[] = { 0x51, 0x46, 0x49, 0xFB };
+
+		output.write(reinterpret_cast<const char*>(magic), sizeof(magic));
+
+		write_uint32_be(output, 3);	 // верс формата
+		write_uint64_be(output, 0);	 // backing file нету
+		write_uint32_be(output, 0);	 // длина имени
+		write_uint32_be(output, 16); // размер клстера
+
+		std::uint64_t virtual_size = ((source_size + 511) / 512) * 512;
+
+		if (virtual_size == 0)
+		{
+			virtual_size = 512;
+		}
+
+		write_uint64_be(output, virtual_size);
+		write_uint32_be(output, 0);									   // шифр не исп
+		write_uint32_be(output, static_cast<std::uint32_t>(l2_count)); // в l1 будет пол 1 записи га каждую l2
+		write_uint64_be(output, cluster_size);						   // адрес l1табл
+		write_uint64_be(output, 2 * cluster_size);					   // адрес refcount тьабл
+		write_uint32_be(output, 1);									   // refcounts зангимает 1 клстеро
+		write_uint32_be(output, 0);									   // снимков нет кол-во = 0
+		write_uint64_be(output, 0);									   // снимков нет адрес = 0
+		write_uint64_be(output, 0);									   // incompatible features
+		write_uint64_be(output, 0);									   // compatible features
+		write_uint64_be(output, 0);									   // autoclear features
+		write_uint32_be(output, 4);									   // 16 бит счетчик refcount
+		write_uint32_be(output, 104);								   // разрещ заголовка
+
+
+		output.write(zeros.data(), cluster_size - 104);
+
+		for (std::uint64_t i = 0; i < l2_count; i++)
+		{
+			std::uint64_t current_l2_offset = l2_offset + i * cluster_size;
+			std::uint64_t l1_entry = (std::uint64_t{ 1 } << 63) | current_l2_offset;
+			write_uint64_be(output, l1_entry);
+		}
+		output.write(zeros.data(), static_cast<std::streamsize>(cluster_size - l2_count * 8));
+
+		for (std::uint64_t i = 0; i < refcounts_block_count; i++) {
+			std::uint64_t block_offset = (3 + i) * cluster_size;
+			write_uint64_be(output, block_offset);
+		}
+
+		output.write(zeros.data(), static_cast<std::streamsize>(cluster_size - refcounts_block_count * 8));
+
+		for (uint64_t i = 0; i < refcounts_block_count; i++) {
+			output.write(zeros.data(), cluster_size);
+		}
+
+		for (std::uint64_t i = 0; i < l2_count; i++)
+		{
+			output.write(zeros.data(), cluster_size);
+		}
+
+		if (!output)
+		{
+			error_message = "не удалось записать служебные данные";
+			return IMAGE_ERROR;
+		}
+
+
+		for (std::uint64_t i = 0; i < metadata_cluster; i++)
+		{
+			refcounts[i] = 1;
+		}
+	}
+
+	else {
+		compressed_checkpoint checkpoint;
+
+		if (!prepare_compressed_resume(input, file_end_path, file_start_path, source_size, next_offset, checkpoint, refcounts, error_message)) {
+			return IMAGE_ERROR;
+		}
+
+		if (!reopen_compressed_image(output, file_end_path, checkpoint.next_offset, error_message)) {
+			return IMAGE_ERROR;
+		}
+
+		resume_bytes_done = checkpoint.bytes_done;
+		next_offset = checkpoint.next_offset;
 	}
 
 	std::vector<char> cluster_buffer(cluster_size, 0); // буфер исх кластерва
 	std::vector<unsigned char> compressed_data;		   // буфер для резуцльтата сжатия
-	std::uintmax_t remaining = source_size;			   // сколько байтов исх файла осталосбь просчитать
+	std::uintmax_t remaining = source_size - resume_bytes_done;// сколько байтов исх файла осталосбь просчитать
+	std::uint64_t first_cluster = resume_bytes_done / cluster_size;//получения номера блока, с которого нужно продолжать
 
-	for (std::uint64_t i = 0; i < data_cluster; i++)
+	for (std::uint64_t i = first_cluster; i < data_cluster; i++)
 	{
 		std::fill(cluster_buffer.begin(), cluster_buffer.end(), 0);
 		std::uint64_t bytes_to_read = std::min<std::uint64_t>(remaining, cluster_size);
@@ -1204,5 +1284,16 @@ int create_compressed_qcow2(const std::string &file_start_path, const std::strin
 	{
 		progress(100);
 	}
+
+	if (destination_exists) {
+		std::error_code remove_error;
+		std::filesystem::remove(state_path, remove_error);
+
+		if (remove_error) {
+			error_message = "образ создан,но удаления файла образа завершилось ошибкой";
+			return IMAGE_ERROR;
+		}
+	}
+	
 	return IMAGE_COMPLETED;
 }
