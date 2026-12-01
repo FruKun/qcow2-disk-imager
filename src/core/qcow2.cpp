@@ -11,6 +11,7 @@
 #include <functional>
 #include <zlib.h>
 #include "qcow2/qcow2.h"
+#include "qcow2/input_source.h"
 
 static bool compress_cluster(const std::vector<char> &input, std::vector<unsigned char> &compressed, std::string &error)
 { // сжатие класитера в формате raw deflate
@@ -234,19 +235,23 @@ int create_qcow2_image(const std::string &file_start_path, const std::string &fi
 	unsigned char header[] = {
 		0x51, 0x46, 0x49, 0xFB};
 
-	std::ifstream file_start(file_start_path, std::ios::binary);
-	if (!file_start.is_open())
-	{
-		error_message = "нне удалось открыть исходный файл";
+	#ifdef _WIN32
+	if(file_start_path.rfind(R"(\\.\)", 0) == 0) {
+		error_message = "копирование физ диска пока что не подключено";
 		return IMAGE_ERROR;
 	}
+	#endif
 
-	std::error_code file_error;
-	std::uintmax_t source_size = std::filesystem::file_size(file_start_path, file_error); // узнаем размер фалйа
+	InputSource file_start;
 
-	if (file_error)
+	if (!file_start.open(file_start_path, error_message))
 	{
-		error_message = "Не удалось узнать размер исходного файла";
+		return IMAGE_ERROR;
+	}
+	std::uintmax_t source_size = file_start.size();
+	std::string disk_serial_number;
+
+	if(file_start.is_disk() and !file_start.get_disk_serial_number(disk_serial_number, error_message)) {
 		return IMAGE_ERROR;
 	}
 
@@ -318,13 +323,23 @@ int create_qcow2_image(const std::string &file_start_path, const std::string &fi
 			error_message = "не удалось прочиттать файл состояния";
 			return IMAGE_ERROR;
 		}
-		std::error_code path_error;
-		bool same_source = std::filesystem::equivalent(saved_source_path, file_start_path, path_error); // проверка , что указон тот же файл
+		
+		if (file_start.is_disk()) {
+			std::string saved_disk_serial;
 
-		if (path_error or !same_source)
-		{
-			error_message = "исх. файл не совпадает с сохр. файлом";
-			return IMAGE_ERROR;
+			if(!(state_file >> std::quoted(saved_disk_serial)) or saved_disk_serial != disk_serial_number) {
+				error_message = "не удалось прочитать серийный номер диска из файла состояния";
+				return IMAGE_ERROR;
+			}
+		}
+		else {
+			std::error_code path_error;
+			bool same_path = std::filesystem::equivalent(saved_source_path, file_start_path, path_error);
+
+			if(path_error or !same_path) {
+				error_message = "путь исходного файла не совпадает с сохраненным в файле состояния";
+				return IMAGE_ERROR;
+			}
 		}
 
 		if (saved_source_size != source_size or saved_bytes_done == 0 or saved_bytes_done % 65536 != 0 or saved_bytes_done >= source_size)
@@ -365,12 +380,7 @@ int create_qcow2_image(const std::string &file_start_path, const std::string &fi
 			return IMAGE_ERROR;
 		}
 
-		file_start.clear();
-		file_start.seekg(0, std::ios::beg);
-
-		if (!file_start)
-		{
-			error_message = "не удалось перейти к началу файла";
+		if(!file_start.seek(0,error_message)) {
 			return IMAGE_ERROR;
 		}
 
@@ -385,12 +395,17 @@ int create_qcow2_image(const std::string &file_start_path, const std::string &fi
 
 			std::streamsize count = static_cast<std::streamsize>(bytes_to_check);
 
-			file_start.read(source_buffer.data(), count);
+			std::size_t source_read = 0;
+
+			if (!file_start.read(source_buffer.data(), static_cast<std::size_t>(count), source_read, error_message))
+			{
+				return IMAGE_ERROR;
+			}
+
 			partial_image.read(image_buffer.data(), count);
 
-			if (file_start.bad() or partial_image.bad() or file_start.gcount() != count or partial_image.gcount() != count)
-			{
-				error_message = "ошибка чтения при сравнении данных";
+			if (partial_image.bad() or source_read != static_cast<std::size_t>(count) or partial_image.gcount() != count) {
+				error_message = "не удалось прочитать все данные для сравнения";
 				return IMAGE_ERROR;
 			}
 
@@ -405,12 +420,7 @@ int create_qcow2_image(const std::string &file_start_path, const std::string &fi
 		partial_image.close();
 		state_file.close();
 
-		file_start.clear();
-		file_start.seekg(static_cast<std::streamoff>(saved_bytes_done), std::ios::beg);
-
-		if (!file_start)
-		{
-			error_message = "не удалось вернуться к началу исходника";
+		if(!file_start.seek(saved_bytes_done,error_message)) {
 			return IMAGE_ERROR;
 		}
 
@@ -439,10 +449,14 @@ int create_qcow2_image(const std::string &file_start_path, const std::string &fi
 			std::uintmax_t bytes_to_read = std::min<std::uintmax_t>(resume_remaining, 65536); // читаем ост байты
 			std::streamsize read_size = static_cast<std::streamsize>(bytes_to_read);
 
-			file_start.read(resume_cluster.data(), read_size);
-			if (file_start.bad() or file_start.gcount() != read_size)
-			{
-				error_message = "ошибка чтения исходного файла";
+			std::size_t actual_read = 0;
+
+			if(!file_start.read(resume_cluster.data(), static_cast<std::size_t>(read_size), actual_read, error_message)) {
+				return IMAGE_ERROR;
+			}
+
+			if(actual_read != static_cast<std::size_t>(read_size)) {
+				error_message = "не удалось прочитать все блок";
 				return IMAGE_ERROR;
 			}
 
@@ -502,6 +516,11 @@ int create_qcow2_image(const std::string &file_start_path, const std::string &fi
 					update_state << source_size << "\n";				  // общий разхмер исх. файла
 					update_state << resume_bytes_done << "\n";			  // кол-во записанных байтов
 					update_state << saved_data_offset << "\n";			  // место, с которого начинаются данные внутри образа
+					
+					if(file_start.is_disk()) {
+						update_state << std::quoted(disk_serial_number) << "\n"; //запись серийного номера диска
+					}
+
 					update_state.close();
 
 					if (!update_state)
@@ -681,10 +700,14 @@ int create_qcow2_image(const std::string &file_start_path, const std::string &fi
 		std::uintmax_t bytes_to_read = std::min<std::uintmax_t>(remaining, 65536); // сколько байтов прочитанно
 		if (bytes_to_read > 0)
 		{
-			file_start.read(data_cluster.data(), static_cast<std::streamsize>(bytes_to_read));
-			if (file_start.bad() or file_start.gcount() != static_cast<std::streamsize>(bytes_to_read))
-			{
-				error_message = "Ошибка чтения исходного файла";
+			std::size_t actual_read = 0;
+
+			if (!file_start.read(data_cluster.data(),static_cast<std::size_t>(bytes_to_read),actual_read,error_message)) {
+				return IMAGE_ERROR;
+			}
+
+			if (actual_read != bytes_to_read) {
+				error_message = "Не удалось полностью прочитать блок";
 				return IMAGE_ERROR;
 			}
 		}
@@ -760,6 +783,10 @@ int create_qcow2_image(const std::string &file_start_path, const std::string &fi
 				state_file << bytes_done << "\n";
 				state_file << data_offset << "\n";
 
+				if(file_start.is_disk()) {
+					state_file << std::quoted(disk_serial_number) << "\n";//запись серийного номера диска
+				}
+
 				state_file.close();
 				if (!state_file)
 				{
@@ -821,7 +848,7 @@ static bool write_refcounts_block(std::ostream &output, const std::vector<std::u
 	return static_cast<bool>(output);
 }
 
-static bool save_compressed_checkpoint(std::ofstream &output, const std::string &file_end_path, const std::string &file_start_path, std::uintmax_t source_size, std::uintmax_t bytes_done, std::uint64_t next_offset, const std::vector<std::uint16_t> &refcounts, std::string &error_message)
+static bool save_compressed_checkpoint(std::ofstream& output, const std::string& file_end_path, const std::string& file_start_path, std::uintmax_t source_size, std::uintmax_t bytes_done, std::uint64_t next_offset, const std::vector<std::uint16_t>& refcounts, const std::string& disk_serial_nimber , std::string& error_message)
 {
 	std::string state_path = file_end_path + ".compressed.resume";
 	std::error_code state_error;
@@ -859,6 +886,11 @@ static bool save_compressed_checkpoint(std::ofstream &output, const std::string 
 	state_file << source_size << "\n";
 	state_file << bytes_done << "\n";
 	state_file << next_offset << "\n";
+
+	if(!disk_serial_nimber.empty()) {
+		state_file << std::quoted(disk_serial_nimber) << "\n"; // запись серийного номера диска
+	}
+
 	state_file.close();
 
 	if (!state_file)
@@ -876,7 +908,7 @@ struct compressed_checkpoint
 	std::uintmax_t next_offset = 0; // поз след блока в образе
 };
 
-static bool load_compressed_checkpoint(const std::string &image_path, const std::string &source_path, std::uintmax_t source_size, std::uint64_t metadata_end, compressed_checkpoint &checkpoint, std::string &error_message)
+static bool load_compressed_checkpoint(const std::string &image_path, const std::string &source_path, std::uintmax_t source_size, std::uint64_t metadata_end, compressed_checkpoint &checkpoint,std::string& disk_serial_number, std::string &error_message)
 {
 	std::string state_path = image_path + ".compressed.resume";
 	std::ifstream state_file(state_path);
@@ -903,15 +935,23 @@ static bool load_compressed_checkpoint(const std::string &image_path, const std:
 		return false;
 	}
 
-	std::error_code path_error;
-	bool same_source = std::filesystem::equivalent(saved_source_path, source_path, path_error);
-
-	if (path_error or !same_source)
-	{
-		error_message = "осходный файл не совподает с сохраненным";
-		return false;
+	if(!disk_serial_number.empty()) {
+		std::string seved_serial_number;
+		if(!(state_file >> std::quoted(seved_serial_number)) or seved_serial_number != disk_serial_number) {
+			error_message = "не удалось прочитать серийный номер диска из файла состояния";
+			return false;
+		}
 	}
+	else {
+		std::error_code path_error;
+		bool same_path = std::filesystem::equivalent(saved_source_path, source_path, path_error);
 
+		if(path_error or !same_path) {
+			error_message = "путь исходного файла не совпадает с сохраненным в файле состояния";
+			return false;
+		}
+
+	}
 	if (saved_source_size != source_size || checkpoint.bytes_done == 0 || checkpoint.bytes_done >= source_size || checkpoint.bytes_done % 65536 != 0)
 	{ // проверка размера и кол-ва обр байтов
 		error_message = "неверное количество обработанных байтов";
@@ -983,8 +1023,8 @@ static bool reopen_compressed_image(std::ofstream& output, const std::string& im
 	return true;
 }
 
-static bool prepare_compressed_resume(std::ifstream& input, const std::string& image_path, const std::string& source_path, std::uintmax_t source_size, std::uint64_t metadata_end, compressed_checkpoint& checkpoint, std::vector<std::uint16_t>& refcounts, std::string& error_message) {//подготовка данных для продолжения сжатия
-	if (!load_compressed_checkpoint(image_path, source_path, source_size, metadata_end, checkpoint, error_message)) {
+static bool prepare_compressed_resume(InputSource& input, const std::string& image_path, const std::string& source_path, std::uintmax_t source_size, std::uint64_t metadata_end, compressed_checkpoint& checkpoint, std::vector<std::uint16_t>& refcounts,std::string& disk_serial_nubmer, std::string& error_message) {//подготовка данных для продолжения сжатия
+	if (!load_compressed_checkpoint(image_path, source_path, source_size, metadata_end, checkpoint,disk_serial_nubmer, error_message)) {
 		return false;
 	}
 
@@ -999,10 +1039,8 @@ static bool prepare_compressed_resume(std::ifstream& input, const std::string& i
 		return false;
 	}
 
-	input.seekg(static_cast<std::streamoff>(checkpoint.bytes_done), std::ios::beg);
 
-	if (!input) {
-		error_message = "не удалось перейти к месту продолжения чтения";
+	if (!input.seek(checkpoint.bytes_done,error_message)) {
 		return false;
 	}
 	return true;
@@ -1013,20 +1051,23 @@ int create_compressed_qcow2(const std::string &file_start_path, const std::strin
 {
 	error_message.clear();
 
-	std::ifstream input(file_start_path, std::ios::binary);
+	#ifdef _WIN32
+	if (file_start_path.rfind(R"(\\.\)", 0) == 0) {
+		error_message = "не поддерживается путь к диску";
+		return IMAGE_ERROR;
+	}
+	#endif
 
-	if (!input.is_open())
-	{
-		error_message = "не удалось открыть исходный файл";
+	InputSource input;
+
+	if(!input.open(file_start_path, error_message)) {
 		return IMAGE_ERROR;
 	}
 
-	std::error_code file_error;
-	std::uintmax_t source_size = std::filesystem::file_size(file_start_path, file_error);
+	std::uintmax_t source_size = input.size();
+	std::string disk_serial_number;
 
-	if (file_error)
-	{
-		error_message = "не удалось узнать размер исходного файла";
+	if(input.is_disk() and !input.get_disk_serial_number(disk_serial_number, error_message)) {
 		return IMAGE_ERROR;
 	}
 
@@ -1159,7 +1200,7 @@ int create_compressed_qcow2(const std::string &file_start_path, const std::strin
 	else {
 		compressed_checkpoint checkpoint;
 
-		if (!prepare_compressed_resume(input, file_end_path, file_start_path, source_size, next_offset, checkpoint, refcounts, error_message)) {
+		if (!prepare_compressed_resume(input, file_end_path, file_start_path, source_size, next_offset, checkpoint, refcounts,disk_serial_number, error_message)) {
 			return IMAGE_ERROR;
 		}
 
@@ -1181,14 +1222,14 @@ int create_compressed_qcow2(const std::string &file_start_path, const std::strin
 		std::fill(cluster_buffer.begin(), cluster_buffer.end(), 0);
 		std::uint64_t bytes_to_read = std::min<std::uint64_t>(remaining, cluster_size);
 
-		if (bytes_to_read > 0)
-		{
-			input.read(cluster_buffer.data(), static_cast<std::streamsize>(bytes_to_read));
+		std::size_t actual_read = 0;
+
+		if(!input.read(cluster_buffer.data(),static_cast<std::size_t>(bytes_to_read), actual_read, error_message)) {
+			return IMAGE_ERROR;
 		}
 
-		if (input.bad() or input.gcount() != static_cast<std::streamsize>(bytes_to_read))
-		{
-			error_message = "ошибка чтения исходного файла";
+		if(actual_read != bytes_to_read) {
+			error_message = "не удалось прочитать блок";
 			return IMAGE_ERROR;
 		}
 
@@ -1248,7 +1289,7 @@ int create_compressed_qcow2(const std::string &file_start_path, const std::strin
 		{
 			std::uintmax_t bytes_done = source_size - remaining; // сколько байтов обработали
 
-			if (!save_compressed_checkpoint(output, file_end_path, file_start_path, source_size, bytes_done, next_offset, refcounts, error_message))
+			if (!save_compressed_checkpoint(output, file_end_path, file_start_path, source_size, bytes_done, next_offset, refcounts,disk_serial_number, error_message))
 			{
 
 				return IMAGE_ERROR;
