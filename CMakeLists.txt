@@ -21,7 +21,7 @@ set(COMMON_SOURCES
 if(WIN32)
     set(PLATFORM_SOURCES
         src/platform/windows/console_input.cpp
-	disk_probe.cpp
+	src/platform/windows/disk_probe.cpp
     )
 elseif(UNIX)
     set(PLATFORM_SOURCES
