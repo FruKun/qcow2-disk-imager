@@ -235,12 +235,6 @@ int create_qcow2_image(const std::string &file_start_path, const std::string &fi
 	unsigned char header[] = {
 		0x51, 0x46, 0x49, 0xFB};
 
-	#ifdef _WIN32
-	if(file_start_path.rfind(R"(\\.\)", 0) == 0) {
-		error_message = "копирование физ диска пока что не подключено";
-		return IMAGE_ERROR;
-	}
-	#endif
 
 	InputSource file_start;
 
@@ -248,6 +242,11 @@ int create_qcow2_image(const std::string &file_start_path, const std::string &fi
 	{
 		return IMAGE_ERROR;
 	}
+
+	if(!file_start.validate_output_location(file_start_path, file_end_path, error_message)) {
+		return IMAGE_ERROR;
+	}
+
 	std::uintmax_t source_size = file_start.size();
 	std::string disk_serial_number;
 
@@ -255,9 +254,9 @@ int create_qcow2_image(const std::string &file_start_path, const std::string &fi
 		return IMAGE_ERROR;
 	}
 
-	if (source_size > 1024ULL * 1024 * 1024 * 1024)
+	if (source_size > 10ULL*1024 * 1024 * 1024 * 1024)
 	{
-		error_message = "пока поддерживаются файлы размером до 1тб";
+		error_message = "пока поддерживаются файлы размером до 10тб";
 		return IMAGE_ERROR;
 	}
 	std::uintmax_t cluster_count = source_size / 65536;
@@ -279,9 +278,11 @@ int create_qcow2_image(const std::string &file_start_path, const std::string &fi
 		l2_count++;
 	}
 
+	std::uintmax_t l1_cluster_count = (l2_count + 8191) / 8192; //сколько кластеров нужно для хранения l1
+
 	std::uintmax_t refcounts_per_block = 65536 / 2; // кол-во счетчиков в 1 блоке refcount
 
-	std::uintmax_t cluster_without_refcount_blocks = 3 + l2_count + data_clusters_to_write; // все кластеры
+	std::uintmax_t cluster_without_refcount_blocks = 2 + l1_cluster_count + l2_count + data_clusters_to_write; // все кластеры
 
 	std::uintmax_t refcount_block_count = 1;
 
@@ -348,7 +349,7 @@ int create_qcow2_image(const std::string &file_start_path, const std::string &fi
 			return IMAGE_ERROR;
 		}
 
-		std::uintmax_t expenced_data_offset = (3 + refcount_block_count + l2_count) * 65536; // для сравннения сохр. нач. данных и данными для тек. расчета
+		std::uintmax_t expenced_data_offset = (2 +l1_cluster_count + refcount_block_count + l2_count) * 65536; // для сравннения сохр. нач. данных и данными для тек. расчета
 
 		if (saved_data_offset != expenced_data_offset)
 		{
@@ -470,7 +471,7 @@ int create_qcow2_image(const std::string &file_start_path, const std::string &fi
 
 			std::uint64_t cluster_index = resume_bytes_done / 65536ULL;			  // сколько байтов записали до текущего кластера
 			std::uint64_t cluster_offset = saved_data_offset + resume_bytes_done; // поз записанного кластера
-			std::uint64_t l2_offset = (3 + refcount_block_count) * 65536ULL;	  // поз начала таблицы l2
+			std::uint64_t l2_offset = (2+ l1_cluster_count + refcount_block_count) * 65536ULL;	  // поз начала таблицы l2
 			std::uint64_t l2_entry = (std::uint64_t{1} << 63) | cluster_offset;
 
 			if (!write_uncompressed_l2_entry(resume_image, l2_offset, cluster_index, l2_entry))
@@ -602,7 +603,7 @@ int create_qcow2_image(const std::string &file_start_path, const std::string &fi
 	std::uint64_t l1_table_offset = 65536; // смещение до таблицы l1
 	write_uint64_be(output_file, l1_table_offset);
 
-	std::uint64_t refcount_table_offset = 131072; // смещение до таблицы счетчиков ссылок
+	std::uint64_t refcount_table_offset = (1+l1_cluster_count) * 65536; // смещение до таблицы счетчиков ссылок
 	write_uint64_be(output_file, refcount_table_offset);
 
 	std::uint32_t refcount_table_clusters = 1; // кол-во кластеров в таблице счетчиков ссылок
@@ -632,7 +633,7 @@ int create_qcow2_image(const std::string &file_start_path, const std::string &fi
 	std::vector<char> padding(65536 - header_length, 0);
 	output_file.write(padding.data(), padding.size());
 
-	std::uint64_t l2_table_offset = (3 + refcount_block_count) * 65536;
+	std::uint64_t l2_table_offset = (2 + l1_cluster_count + refcount_block_count) * 65536;
 
 	for (std::uintmax_t i = 0; i < l2_count; i++)
 	{ // запись всех таблиц из l2 в l1
@@ -641,12 +642,12 @@ int create_qcow2_image(const std::string &file_start_path, const std::string &fi
 		write_uint64_be(output_file, l1_entry);
 	}
 
-	std::vector<char> l1_padding(65536 - l2_count * 8, 0); // заполнение l1 неулями
+	std::vector<char> l1_padding(l1_cluster_count * 65536 - l2_count * 8 , 0); // заполнение l1 неулями
 	output_file.write(l1_padding.data(), l1_padding.size());
 
 	for (std::uintmax_t i = 0; i < refcount_block_count; i++)
 	{ // запись в таблицу refcount адресов блоков
-		std::uint64_t refcount_block_offset = (3 + i) * 65536;
+		std::uint64_t refcount_block_offset = (2 + l1_cluster_count + i) * 65536;
 		write_uint64_be(output_file, refcount_block_offset);
 	}
 
@@ -655,7 +656,7 @@ int create_qcow2_image(const std::string &file_start_path, const std::string &fi
 
 	output_file.write(refcount_table_padding.data(), refcount_table_padding.size());
 
-	std::uintmax_t total_used_cluster = 3 + refcount_block_count + l2_count + data_clusters_to_write; // всего используется кластеров
+	std::uintmax_t total_used_cluster = 2 + l1_cluster_count + refcount_block_count + l2_count + data_clusters_to_write; // всего используется кластеров
 
 	for (std::uintmax_t block_index = 0; block_index < refcount_block_count; block_index++)
 	{												// запись каждого блока счетчиков
@@ -671,7 +672,7 @@ int create_qcow2_image(const std::string &file_start_path, const std::string &fi
 		output_file.write(refcount_block.data(), refcount_block.size());
 	}
 
-	std::uint64_t data_offset = (3 + refcount_block_count + l2_count) * 65536; // смещение до блока данных
+	std::uint64_t data_offset = (2 + l1_cluster_count + refcount_block_count + l2_count) * 65536; // смещение до блока данных
 
 	std::uint64_t bytes_done = 0; // количество прочитанных байтов
 	double percent_done = 0.0;	  // процент прочитанных байтов
@@ -720,7 +721,7 @@ int create_qcow2_image(const std::string &file_start_path, const std::string &fi
 			return IMAGE_ERROR;
 		}
 
-		std::uint64_t l2_offset = (3 + refcount_block_count) * 65536ULL; // адрес L2 табл
+		std::uint64_t l2_offset = (2 + l1_cluster_count + refcount_block_count) * 65536ULL; // адрес L2 табл
 		std::uint64_t cluster_offset = data_offset + i * 65536ULL;		 // адрес записанного кластера
 		std::uint64_t l2_entry = (std::uint64_t{1} << 63) | cluster_offset;
 
@@ -816,7 +817,7 @@ int create_qcow2_image(const std::string &file_start_path, const std::string &fi
 	return 0;
 }
 
-static bool write_refcounts_block(std::ostream &output, const std::vector<std::uint16_t> &refcounts)
+static bool write_refcounts_block(std::ostream &output, const std::vector<std::uint16_t> &refcounts ,std::uint64_t refcount_offset)
 {
 	if (refcounts.empty() or refcounts.size() % 32768 != 0)
 	{
@@ -830,7 +831,7 @@ static bool write_refcounts_block(std::ostream &output, const std::vector<std::u
 		return false;
 	}
 
-	output.seekp(static_cast<std::streamoff>(3ULL * 65536), std::ios::beg); // перерходим нга 3 кластер refcounts
+	output.seekp(static_cast<std::streamoff>(refcount_offset), std::ios::beg); // перерходим нга 3 кластер refcounts
 
 	for (std::uint16_t count : refcounts)
 	{
@@ -848,7 +849,7 @@ static bool write_refcounts_block(std::ostream &output, const std::vector<std::u
 	return static_cast<bool>(output);
 }
 
-static bool save_compressed_checkpoint(std::ofstream& output, const std::string& file_end_path, const std::string& file_start_path, std::uintmax_t source_size, std::uintmax_t bytes_done, std::uint64_t next_offset, const std::vector<std::uint16_t>& refcounts, const std::string& disk_serial_nimber , std::string& error_message)
+static bool save_compressed_checkpoint(std::ofstream& output, const std::string& file_end_path, const std::string& file_start_path, std::uintmax_t source_size, std::uintmax_t bytes_done, std::uint64_t next_offset, const std::vector<std::uint16_t>& refcounts,std::uint64_t refcount_offset, const std::string& disk_serial_nimber , std::string& error_message)
 {
 	std::string state_path = file_end_path + ".compressed.resume";
 	std::error_code state_error;
@@ -860,7 +861,7 @@ static bool save_compressed_checkpoint(std::ofstream& output, const std::string&
 		return false;
 	}
 
-	if (!write_refcounts_block(output, refcounts))
+	if (!write_refcounts_block(output, refcounts,refcount_offset))
 	{
 		error_message = "не удалось сохранить счетчик refcounts";
 		return false;
@@ -975,11 +976,11 @@ static bool load_compressed_checkpoint(const std::string &image_path, const std:
 	return true;
 }
 
-static bool read_compressed_refcounts(std::ifstream &image, std::vector<std::uint16_t> &refcounts, std::string &error_message)
+static bool read_compressed_refcounts(std::ifstream &image, std::vector<std::uint16_t> &refcounts,std::uint64_t refcount_offset, std::string &error_message)
 {
 	constexpr std::size_t cluster_size = 65536;
 	std::vector<unsigned char> buffer(refcounts.size()*2);
-	image.seekg(static_cast<std::streamoff>(3ULL * cluster_size), std::ios::beg);
+	image.seekg(static_cast<std::streamoff>(refcount_offset), std::ios::beg);
 
 	if (!image)
 	{
@@ -1023,7 +1024,7 @@ static bool reopen_compressed_image(std::ofstream& output, const std::string& im
 	return true;
 }
 
-static bool prepare_compressed_resume(InputSource& input, const std::string& image_path, const std::string& source_path, std::uintmax_t source_size, std::uint64_t metadata_end, compressed_checkpoint& checkpoint, std::vector<std::uint16_t>& refcounts,std::string& disk_serial_nubmer, std::string& error_message) {//подготовка данных для продолжения сжатия
+static bool prepare_compressed_resume(InputSource& input, const std::string& image_path, const std::string& source_path, std::uintmax_t source_size, std::uint64_t metadata_end, compressed_checkpoint& checkpoint, std::vector<std::uint16_t>& refcounts,std::uint64_t refcount_offset,std::string& disk_serial_nubmer, std::string& error_message) {//подготовка данных для продолжения сжатия
 	if (!load_compressed_checkpoint(image_path, source_path, source_size, metadata_end, checkpoint,disk_serial_nubmer, error_message)) {
 		return false;
 	}
@@ -1035,7 +1036,7 @@ static bool prepare_compressed_resume(InputSource& input, const std::string& ima
 		return false;
 	}
 
-	if (!read_compressed_refcounts(image, refcounts, error_message)) {
+	if (!read_compressed_refcounts(image, refcounts, refcount_offset, error_message)) {
 		return false;
 	}
 
@@ -1051,16 +1052,14 @@ int create_compressed_qcow2(const std::string &file_start_path, const std::strin
 {
 	error_message.clear();
 
-	#ifdef _WIN32
-	if (file_start_path.rfind(R"(\\.\)", 0) == 0) {
-		error_message = "не поддерживается путь к диску";
-		return IMAGE_ERROR;
-	}
-	#endif
 
 	InputSource input;
 
 	if(!input.open(file_start_path, error_message)) {
+		return IMAGE_ERROR;
+	}
+
+	if(!input.validate_output_location(file_start_path,file_end_path, error_message)) {
 		return IMAGE_ERROR;
 	}
 
@@ -1071,9 +1070,9 @@ int create_compressed_qcow2(const std::string &file_start_path, const std::strin
 		return IMAGE_ERROR;
 	}
 
-	if (source_size > 1024ULL * 1024 * 1024 * 1024)
+	if (source_size > 10ULL* 1024 * 1024 * 1024 * 1024)
 	{
-		error_message = "файл >1тб";
+		error_message = "файл >10тб";
 		return IMAGE_ERROR;
 	}
 
@@ -1085,6 +1084,7 @@ int create_compressed_qcow2(const std::string &file_start_path, const std::strin
 	}
 
 	std::uint64_t l2_count = (data_cluster + 8191) / 8192;
+	std::uint64_t l1_cluster_count = (l2_count + 8191) / 8192;
 
 	std::error_code destination_error;
 	bool destination_exists = std::filesystem::exists(file_end_path, destination_error);
@@ -1098,12 +1098,12 @@ int create_compressed_qcow2(const std::string &file_start_path, const std::strin
 
 	constexpr std::uint64_t cluster_size = 65536;	
 	std::uint64_t refcounts_block_count = 1;
-	while (3 + l2_count + data_cluster + refcounts_block_count > refcounts_block_count * 32768ULL) {
+	while (2 + l1_cluster_count + l2_count + data_cluster + refcounts_block_count > refcounts_block_count * 32768ULL) {
 		refcounts_block_count++;
 	}
 
-	std::uint64_t metadata_cluster = 3 + refcounts_block_count + l2_count;
-	std::uint64_t l2_offset = (3 + refcounts_block_count) * cluster_size;//начало l2 табл после всех блоков счетчиков
+	std::uint64_t metadata_cluster = 2 + l1_cluster_count + refcounts_block_count + l2_count;
+	std::uint64_t l2_offset = (2 + l1_cluster_count + refcounts_block_count) * cluster_size;//начало l2 табл после всех блоков счетчиков
 	std::uint64_t next_offset = metadata_cluster * cluster_size;//1 своб поз после служебных данных
 	std::vector<char> zeros(cluster_size, 0);
 	std::vector<uint16_t> refcounts(refcounts_block_count * 32768, 0);
@@ -1147,7 +1147,7 @@ int create_compressed_qcow2(const std::string &file_start_path, const std::strin
 		write_uint32_be(output, 0);									   // шифр не исп
 		write_uint32_be(output, static_cast<std::uint32_t>(l2_count)); // в l1 будет пол 1 записи га каждую l2
 		write_uint64_be(output, cluster_size);						   // адрес l1табл
-		write_uint64_be(output, 2 * cluster_size);					   // адрес refcount тьабл
+		write_uint64_be(output, (1+ l1_cluster_count)*cluster_size);   // адрес refcount тьабл
 		write_uint32_be(output, 1);									   // refcounts зангимает 1 клстеро
 		write_uint32_be(output, 0);									   // снимков нет кол-во = 0
 		write_uint64_be(output, 0);									   // снимков нет адрес = 0
@@ -1166,10 +1166,10 @@ int create_compressed_qcow2(const std::string &file_start_path, const std::strin
 			std::uint64_t l1_entry = (std::uint64_t{ 1 } << 63) | current_l2_offset;
 			write_uint64_be(output, l1_entry);
 		}
-		output.write(zeros.data(), static_cast<std::streamsize>(cluster_size - l2_count * 8));
+		output.write(zeros.data(), static_cast<std::streamsize>(l1_cluster_count* cluster_size - l2_count * 8));
 
 		for (std::uint64_t i = 0; i < refcounts_block_count; i++) {
-			std::uint64_t block_offset = (3 + i) * cluster_size;
+			std::uint64_t block_offset = (2 + l1_cluster_count + i) * cluster_size;
 			write_uint64_be(output, block_offset);
 		}
 
@@ -1200,7 +1200,7 @@ int create_compressed_qcow2(const std::string &file_start_path, const std::strin
 	else {
 		compressed_checkpoint checkpoint;
 
-		if (!prepare_compressed_resume(input, file_end_path, file_start_path, source_size, next_offset, checkpoint, refcounts,disk_serial_number, error_message)) {
+		if (!prepare_compressed_resume(input, file_end_path, file_start_path, source_size, next_offset, checkpoint, refcounts,(2+l1_cluster_count)*cluster_size, disk_serial_number, error_message)) {
 			return IMAGE_ERROR;
 		}
 
@@ -1289,7 +1289,7 @@ int create_compressed_qcow2(const std::string &file_start_path, const std::strin
 		{
 			std::uintmax_t bytes_done = source_size - remaining; // сколько байтов обработали
 
-			if (!save_compressed_checkpoint(output, file_end_path, file_start_path, source_size, bytes_done, next_offset, refcounts,disk_serial_number, error_message))
+			if (!save_compressed_checkpoint(output, file_end_path, file_start_path, source_size, bytes_done, next_offset, refcounts,(2+l1_cluster_count)*cluster_size, disk_serial_number, error_message))
 			{
 
 				return IMAGE_ERROR;
@@ -1305,9 +1305,8 @@ int create_compressed_qcow2(const std::string &file_start_path, const std::strin
 			progress(static_cast<int>(percent));
 		}
 	}
-	output.seekp(static_cast<std::streamsize>(3 * cluster_size), std::ios::beg);
 
-	if (!write_refcounts_block(output, refcounts))
+	if (!write_refcounts_block(output, refcounts,  (2+l1_cluster_count)  *cluster_size))
 	{
 		error_message = "не удалось записать счетчик refounts";
 		return IMAGE_ERROR;

@@ -8,7 +8,7 @@
 #include <system_error>
 
 #ifdef _WIN32
-#include "platform/disk_reader.h"
+#include "disk_reader.h"
 #endif
 
 // Единый источник байтов: обычный файл или устройство Windows.
@@ -57,12 +57,28 @@ public:
 
     std::uint64_t size() const { return size_; }
     bool is_disk() const {
+
+    
+
 #ifdef _WIN32
         return disk_ != INVALID_HANDLE_VALUE;
 #else
         return false;
 
 #endif
+    }
+
+    bool validate_output_location(const std::string& source_path, const std::string& output_path, std::string& error_code)const {
+#ifdef _WIN32
+        if (disk_ != INVALID_HANDLE_VALUE) {
+            return chack_output_not_on_disk(disk_,source_path,output_path,error_code);
+		}
+#else
+		(void)source_path;
+		(void)output_path;
+#endif
+		error_code.clear();
+        return true;
     }
 
     bool get_disk_serial_number(std::string& serial_number, std::string& error) {
