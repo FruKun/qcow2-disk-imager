@@ -9,7 +9,11 @@
 
 int main()
 {
-	setlocale(LC_ALL, "Russian");
+	#ifdef _WIN32
+    SetConsoleOutputCP(CP_UTF8);
+    SetConsoleCP(CP_UTF8);
+#endif
+    setlocale(LC_ALL, ".UTF8");
 	std::string file_start_path;
 	std::string file_end_path;
 	std::string error_message;

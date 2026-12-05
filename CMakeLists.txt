@@ -55,6 +55,7 @@ if(MSVC)
     target_compile_options(qcow2-disk-imager PRIVATE
         /W4
         /permissive-
+	/utf-8
     )
 else()
     target_compile_options(qcow2-disk-imager PRIVATE
