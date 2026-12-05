@@ -3,10 +3,9 @@
 #include <string>
 #include <filesystem>
 #include <iomanip>
-#include "qcow2/qcow2.h"
+#include "core/qcow2_image.h"
 #include "platform/console_input.h"
-#include <vector>
-#include "qcow2/input_source.h"
+#include "platform/input_source.h"
 
 int main()
 {
@@ -19,75 +18,84 @@ int main()
 	std::getline(std::cin, file_start_path);
 
 #ifdef _WIN32
-	if (file_start_path.rfind(R"(\\.\PhysicalDrive)", 0) != 0) {
+	if (file_start_path.rfind(R"(\\.\PhysicalDrive)", 0) != 0)
+	{
 		std::cerr << "введите путь к физическому диску" << std::endl;
 		return IMAGE_ERROR;
-		}
+	}
 #endif
 
 	std::cout << "введите путь к образу QCOW2" << std::endl;
 	std::getline(std::cin, file_end_path);
 
 #ifdef _WIN32
-	try {
+	try
+	{
 		std::error_code path_error;
-		std::filesystem::path requested(file_end_path);// путь который ввел пользоватлеьб
-		std::filesystem::path parent = requested.parent_path();//узнаем папку из пути
+		std::filesystem::path requested(file_end_path);			// путь который ввел пользоватлеьб
+		std::filesystem::path parent = requested.parent_path(); // узнаем папку из пути
 
-		if(parent.empty()) {
+		if (parent.empty())
+		{
 			parent = ".";
 		}
 		bool parent_exists = std::filesystem::exists(parent, path_error);
 
-		if(path_error) {
+		if (path_error)
+		{
 			std::cerr << "не удалось проверить путь к образу: " << path_error.message() << std::endl;
 			return IMAGE_ERROR;
 		}
 
-		if (file_end_path.empty() or !parent_exists) {
+		if (file_end_path.empty() or !parent_exists)
+		{
 			std::vector<wchar_t> exe_path(32768, 0);
 
 			DWORD lenght = GetModuleFileNameW(nullptr, exe_path.data(), static_cast<DWORD>(exe_path.size()));
 
-
-			if (lenght == 0 or lenght == exe_path.size()) {
+			if (lenght == 0 or lenght == exe_path.size())
+			{
 				std::cerr << "не удалось получить путь к исполняемому файлу" << std::endl;
 				return IMAGE_ERROR;
 			}
 
+			std::filesystem::path app_dir = std::filesystem::path(exe_path.data()).parent_path(); // папка приложения
+			std::filesystem::path image_dir = app_dir / "images";								  // папка для образов
+			std::filesystem::path filename = requested.filename();								  // имя файла из пути который ввел пользователь
 
-			std::filesystem::path app_dir = std::filesystem::path(exe_path.data()).parent_path();//папка приложения
-			std::filesystem::path image_dir = app_dir / "images";//папка для образов
-			std::filesystem::path filename = requested.filename();//имя файла из пути который ввел пользователь
-
-			if (filename.empty()) {
+			if (filename.empty())
+			{
 				filename = "disk_image.qcow2";
 			}
 
 			bool folder_exists = std::filesystem::exists(image_dir, path_error);
 
-			if (path_error) {
+			if (path_error)
+			{
 				std::cerr << "не удалось проверить путь к папке образов: " << path_error.message() << std::endl;
 				return IMAGE_ERROR;
 			}
 
 			InputSource source;
 
-			if (!source.open(file_start_path, error_message)) {
+			if (!source.open(file_start_path, error_message))
+			{
 				std::cerr << "не удалось открыть исходный файл: " << error_message << std::endl;
 				return IMAGE_ERROR;
 			}
 
 			std::filesystem::path check_path = (folder_exists ? image_dir : app_dir) / filename;
 
-			if (!source.validate_output_location(file_start_path, check_path.string(), error_message)) {
+			if (!source.validate_output_location(file_start_path, check_path.string(), error_message))
+			{
 				std::cerr << "не удалось проверить путь к образу: " << error_message << std::endl;
 				return IMAGE_ERROR;
 			}
 
 			std::filesystem::create_directories(image_dir, path_error);
 
-			if (path_error) {
+			if (path_error)
+			{
 				std::cerr << "не удалось создать папку для образов: " << path_error.message() << std::endl;
 				return IMAGE_ERROR;
 			}
@@ -96,9 +104,9 @@ int main()
 
 			std::cout << "образ будет создан в: " << file_end_path << std::endl;
 		}
-
 	}
-	catch (const std::exception &e) {
+	catch (const std::exception &e)
+	{
 		std::cerr << "ошибка при обработке пути к образу: " << e.what() << std::endl;
 		return IMAGE_ERROR;
 	}

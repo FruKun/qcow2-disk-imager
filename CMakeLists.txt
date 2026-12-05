@@ -14,14 +14,18 @@ find_package(ZLIB REQUIRED)
 # Общие исходники
 set(COMMON_SOURCES
     src/cli/main.cpp
-    src/core/qcow2.cpp
+    src/core/qcow2_image.cpp
+    src/core/qcow2_format.cpp
+    src/core/compressor.cpp
+    src/core/checkpoint.cpp
+    src/core/refcount.cpp
 )
 
 # Выбор платформенной реализации
 if(WIN32)
     set(PLATFORM_SOURCES
         src/platform/windows/console_input.cpp
-	src/platform/windows/disk_probe.cpp
+	    src/platform/windows/disk_reader.cpp
     )
 elseif(UNIX)
     set(PLATFORM_SOURCES
