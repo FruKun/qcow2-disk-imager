@@ -4,6 +4,33 @@
 #include "core/qcow2_format.h"
 #include "core/refcount.h"
 
+static bool check_output_space(	const std::string& image_path, std::uintmax_t bytes_needed,	std::string& error_message)
+{
+	
+	std::filesystem::path folder = std::filesystem::path(image_path).parent_path();// получаем папку, в которой будет находиться образ
+	
+	if (folder.empty()) {// если указано только имя файла, используем текущую папку
+		folder = ".";
+	}
+
+	std::error_code space_error;
+
+	
+	std::filesystem::space_info disk_space = std::filesystem::space(folder, space_error);// available — сколько байтов доступно программе
+
+	if (space_error) {
+		error_message ="Не удалось узнать свободное место: " + space_error.message();
+		return false;
+	}
+
+	if (disk_space.available < bytes_needed) {
+		error_message =	"Недостаточно места. Нужно байтов: " + std::to_string(bytes_needed) +", доступно: " +std::to_string(disk_space.available);
+		return false;
+	}
+
+	return true;
+}
+
 int create_qcow2_image(const std::string &file_start_path, const std::string &file_end_path, const std::function<void(int)> &progress, const std::function<bool()> pause, std::string &error_message)
 {
 
@@ -147,6 +174,13 @@ int create_qcow2_image(const std::string &file_start_path, const std::string &fi
 			error_message = "размер част. обр. не совпадает";
 			return IMAGE_ERROR;
 		}
+
+		std::uintmax_t bytes_needed = data_clusters_to_write * 65536ULL - saved_bytes_done;
+
+		if(!check_output_space(file_end_path, bytes_needed, error_message))	{
+			return IMAGE_ERROR;
+		}
+
 		std::ifstream partial_image(file_end_path, std::ios::binary); // открываем частичный образ для чтения
 
 		if (!partial_image.is_open())
@@ -318,8 +352,7 @@ int create_qcow2_image(const std::string &file_start_path, const std::string &fi
 						return IMAGE_ERROR;
 					}
 
-					std::cout << "Остановка записи" << std::endl
-							  << "Состаяние сохранено" << std::endl;
+					std::cout << "Остановка записи" << std::endl << "Состаяние сохранено" << std::endl;
 
 					return IMAGE_PAUSED;
 				}
@@ -346,6 +379,11 @@ int create_qcow2_image(const std::string &file_start_path, const std::string &fi
 
 		std::cout << "запись образа завершена" << std::endl;
 		return 0;
+	}
+
+	std::uintmax_t bytes_needed = (2 + l1_cluster_count + refcount_block_count + l2_count + data_clusters_to_write) * 65536ULL;
+	if(!check_output_space(file_end_path, bytes_needed, error_message))	{
+		return IMAGE_ERROR;
 	}
 
 	std::ofstream output_file(file_end_path, std::ios::binary);
@@ -683,6 +721,13 @@ int create_compressed_qcow2(const std::string &file_start_path, const std::strin
 
 	if (!destination_exists)
 	{
+
+		std::uintmax_t min_bytes_need = metadata_cluster * cluster_size + 512;
+
+		if(!check_output_space(file_end_path, min_bytes_need, error_message))	{
+			return IMAGE_ERROR;
+		}
+
 		output.open(file_end_path, std::ios::binary);
 
 		if (!output.is_open())
@@ -767,6 +812,10 @@ int create_compressed_qcow2(const std::string &file_start_path, const std::strin
 
 		if (!prepare_compressed_resume(input, file_end_path, file_start_path, source_size, next_offset, checkpoint, refcounts, (2 + l1_cluster_count) * cluster_size, disk_serial_number, error_message))
 		{
+			return IMAGE_ERROR;
+		}
+
+		if (!check_output_space(file_end_path, 512, error_message)) {
 			return IMAGE_ERROR;
 		}
 
