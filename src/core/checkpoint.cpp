@@ -1,7 +1,8 @@
 #include "core/checkpoint.h"
 #include "core/refcount.h"
+#include <iomanip>
 
-static bool save_compressed_checkpoint(std::ofstream &output, const std::string &file_end_path, const std::string &file_start_path, std::uintmax_t source_size, std::uintmax_t bytes_done, std::uint64_t next_offset, const std::vector<std::uint16_t> &refcounts, std::uint64_t refcount_offset, const std::string &disk_serial_nimber, std::string &error_message)
+bool save_compressed_checkpoint(std::ofstream &output, const std::string &file_end_path, const std::string &file_start_path, std::uintmax_t source_size, std::uintmax_t bytes_done, std::uint64_t next_offset, const std::vector<std::uint16_t> &refcounts, std::uint64_t refcount_offset, const std::string &disk_serial_nimber, std::string &error_message)
 {
     std::string state_path = file_end_path + ".compressed.resume";
     std::error_code state_error;
@@ -55,7 +56,7 @@ static bool save_compressed_checkpoint(std::ofstream &output, const std::string 
     return true;
 }
 
-static bool load_compressed_checkpoint(const std::string &image_path, const std::string &source_path, std::uintmax_t source_size, std::uint64_t metadata_end, compressed_checkpoint &checkpoint, std::string &disk_serial_number, std::string &error_message)
+bool load_compressed_checkpoint(const std::string &image_path, const std::string &source_path, std::uintmax_t source_size, std::uint64_t metadata_end, compressed_checkpoint &checkpoint, std::string &disk_serial_number, std::string &error_message)
 {
     std::string state_path = image_path + ".compressed.resume";
     std::ifstream state_file(state_path);
@@ -124,7 +125,7 @@ static bool load_compressed_checkpoint(const std::string &image_path, const std:
     }
     return true;
 }
-static bool reopen_compressed_image(std::ofstream &output, const std::string &image_path, std::uint64_t next_offset, std::string &error_message)
+bool reopen_compressed_image(std::ofstream &output, const std::string &image_path, std::uint64_t next_offset, std::string &error_message)
 { // открытие образа для продолжения записи
 
     output.open(image_path, std::ios::binary | std::ios::in | std::ios::out);
@@ -146,7 +147,7 @@ static bool reopen_compressed_image(std::ofstream &output, const std::string &im
     return true;
 }
 
-static bool prepare_compressed_resume(InputSource &input, const std::string &image_path, const std::string &source_path, std::uintmax_t source_size, std::uint64_t metadata_end, compressed_checkpoint &checkpoint, std::vector<std::uint16_t> &refcounts, std::uint64_t refcount_offset, std::string &disk_serial_nubmer, std::string &error_message)
+bool prepare_compressed_resume(InputSource &input, const std::string &image_path, const std::string &source_path, std::uintmax_t source_size, std::uint64_t metadata_end, compressed_checkpoint &checkpoint, std::vector<std::uint16_t> &refcounts, std::uint64_t refcount_offset, std::string &disk_serial_nubmer, std::string &error_message)
 { // подготовка данных для продолжения сжатия
     if (!load_compressed_checkpoint(image_path, source_path, source_size, metadata_end, checkpoint, disk_serial_nubmer, error_message))
     {

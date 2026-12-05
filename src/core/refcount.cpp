@@ -1,6 +1,6 @@
 #include "core/refcount.h"
 
-static bool add_placement_refcounts(std::vector<std::uint16_t> &refcounts, const cluster_placement &placement, std::string &error)
+bool add_placement_refcounts(std::vector<std::uint16_t> &refcounts, const cluster_placement &placement, std::string &error)
 {
     constexpr std::uint64_t cluster_size = 65536;
 
@@ -37,7 +37,7 @@ static bool add_placement_refcounts(std::vector<std::uint16_t> &refcounts, const
     return true;
 }
 
-static bool write_refcounts_block(std::ostream &output, const std::vector<std::uint16_t> &refcounts, std::uint64_t refcount_offset)
+bool write_refcounts_block(std::ostream &output, const std::vector<std::uint16_t> &refcounts, std::uint64_t refcount_offset)
 {
     if (refcounts.empty() or refcounts.size() % 32768 != 0)
     {
@@ -69,7 +69,7 @@ static bool write_refcounts_block(std::ostream &output, const std::vector<std::u
     return static_cast<bool>(output);
 }
 
-static bool read_compressed_refcounts(std::ifstream &image, std::vector<std::uint16_t> &refcounts, std::uint64_t refcount_offset, std::string &error_message)
+bool read_compressed_refcounts(std::ifstream &image, std::vector<std::uint16_t> &refcounts, std::uint64_t refcount_offset, std::string &error_message)
 {
     constexpr std::size_t cluster_size = 65536;
     std::vector<unsigned char> buffer(refcounts.size() * 2);
