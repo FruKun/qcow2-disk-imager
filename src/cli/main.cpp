@@ -9,16 +9,16 @@
 
 int main()
 {
-	#ifdef _WIN32
-    SetConsoleOutputCP(CP_UTF8);
-    SetConsoleCP(CP_UTF8);
+#ifdef _WIN32
+	SetConsoleOutputCP(CP_UTF8);
+	SetConsoleCP(CP_UTF8);
 #endif
-    setlocale(LC_ALL, ".UTF8");
+	setlocale(LC_ALL, ".UTF8");
 	std::string file_start_path;
 	std::string file_end_path;
 	std::string error_message;
 
-	std::cout << "введите путь исходного файла" << std::endl;
+	std::cout << "введите путь к физическому диску, например \\\\.\\PhysicalDrive0:";
 	std::getline(std::cin, file_start_path);
 
 #ifdef _WIN32
@@ -29,31 +29,35 @@ int main()
 	}
 #endif
 
-	std::cout << "введите путь к образу QCOW2" << std::endl;
+	std::cout << "введите путь к образу QCOW2: ";
 	std::getline(std::cin, file_end_path);
 
 #ifdef _WIN32
 	try
 	{
 		std::error_code path_error;
-		std::filesystem::path requested(file_end_path);			// путь который ввел пользоватлеьб
+		std::filesystem::path requested(file_end_path); // путь который ввел пользоватлеьб
 
-		if (!file_end_path.empty()) {
+		if (!file_end_path.empty())
+		{
 			bool requested_exists = std::filesystem::exists(requested, path_error);
 
-			if (path_error) {
-				std::cerr << "Не удалось проверить указанный путь: "<< path_error.message() << std::endl;
+			if (path_error)
+			{
+				std::cerr << "Не удалось проверить указанный путь: " << path_error.message() << std::endl;
 				return IMAGE_ERROR;
 			}
 
 			// Если путь ведёт к папке, добавляем стандартное имя образа.
-			if (requested_exists && std::filesystem::is_directory(requested, path_error)) {
+			if (requested_exists && std::filesystem::is_directory(requested, path_error))
+			{
 				requested /= "disk_image.qcow2";
 				file_end_path = requested.string();
 			}
 
-			if (path_error) {
-				std::cerr << "Не удалось проверить папку: "<< path_error.message() << std::endl;
+			if (path_error)
+			{
+				std::cerr << "Не удалось проверить папку: " << path_error.message() << std::endl;
 				return IMAGE_ERROR;
 			}
 		}
