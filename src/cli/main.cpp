@@ -7,8 +7,23 @@
 #include "platform/console_input.h"
 #include "platform/input_source.h"
 
+struct WaitBeforeExit
+{
+	~WaitBeforeExit()
+	{
+		std::cout << "\nНажмите Enter, чтобы закрыть программу...";
+		std::cout.flush();
+
+		std::cin.clear();
+		std::string line;
+		std::getline(std::cin, line);
+	}
+};
+
 int main()
 {
+	WaitBeforeExit wait_before_exit;
+
 #ifdef _WIN32
 	SetConsoleOutputCP(CP_UTF8);
 	SetConsoleCP(CP_UTF8);
